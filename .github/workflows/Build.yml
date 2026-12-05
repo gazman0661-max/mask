@@ -18,9 +18,9 @@ jobs:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://kmgyfebytujexbxzqdmv.supabase.co' }}
       SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'sb_publishable_788hs4eOGkTJ2mNT3lsOwA_rBQKTuYE' }}
       WS_URL: ${{ secrets.WS_URL || 'wss://okey101-server.610gastille.workers.dev/ws' }}
-      LEVELPLAY_APP_KEY: ${{ secrets.LEVELPLAY_APP_KEY || '' }}
-      LEVELPLAY_BANNER_ID: ${{ secrets.LEVELPLAY_BANNER_ID || '' }}
-      LEVELPLAY_REWARDED_ID: ${{ secrets.LEVELPLAY_REWARDED_ID || '' }}
+      LEVELPLAY_APP_KEY: ${{ secrets.LEVELPLAY_APP_KEY || '28faacafd' }}
+      LEVELPLAY_BANNER_ID: ${{ secrets.LEVELPLAY_BANNER_ID || 'ldyyig7kdhwxs2ee' }}
+      LEVELPLAY_REWARDED_ID: ${{ secrets.LEVELPLAY_REWARDED_ID || 'arctdjwo7w7b1lpn' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -59,7 +59,7 @@ jobs:
 
       - name: APK (debug)
         working-directory: ${{ env.PROJECT_DIR }}
-        # LEVELPLAY kimlikleri boşsa debug'da sahte banner/ödüllü çalışır (çökmez).
+        # Kimlikler dolu: gerçek LevelPlay reklamı çalışır.
         run: |
           flutter build apk --debug \
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
@@ -82,9 +82,9 @@ jobs:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://kmgyfebytujexbxzqdmv.supabase.co' }}
       SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'sb_publishable_788hs4eOGkTJ2mNT3lsOwA_rBQKTuYE' }}
       WS_URL: ${{ secrets.WS_URL || 'wss://okey101-server.610gastille.workers.dev/ws' }}
-      LEVELPLAY_APP_KEY: ${{ secrets.LEVELPLAY_APP_KEY || '' }}
-      LEVELPLAY_BANNER_ID: ${{ secrets.LEVELPLAY_BANNER_ID || '' }}
-      LEVELPLAY_REWARDED_ID: ${{ secrets.LEVELPLAY_REWARDED_ID || '' }}
+      LEVELPLAY_APP_KEY: ${{ secrets.LEVELPLAY_APP_KEY || '28faacafd' }}
+      LEVELPLAY_BANNER_ID: ${{ secrets.LEVELPLAY_BANNER_ID || 'ldyyig7kdhwxs2ee' }}
+      LEVELPLAY_REWARDED_ID: ${{ secrets.LEVELPLAY_REWARDED_ID || 'arctdjwo7w7b1lpn' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -146,4 +146,3 @@ jobs:
         with:
           name: okey101-unsigned-aab
           path: ${{ env.PROJECT_DIR }}/build/app/outputs/bundle/release/app-release.aab
-          
