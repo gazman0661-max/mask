@@ -199,8 +199,28 @@ jobs:
           tail -n 15 "$LOG"
           ls -la "$GITHUB_WORKSPACE/out"
 
-      - name: Export günlüğünü yükle (hata olursa)
-        if: failure()
+      - name: Eklentiler APK'ya girdi mi? (doğrulama, APK'yı bozmaz)
+        if: matrix.kind == 'apk'
+        run: |
+          LOG="$GITHUB_WORKSPACE/export-apk.log"
+          echo "--- export günlüğündeki eklenti satırları ---"
+          grep -nE "LevelPlayAds|Firebase:|kopyalanamadı|build template yok|SCRIPT ERROR|Parse Error" "$LOG" | head -30 || true
+          APK="$GITHUB_WORKSPACE/out/okey101-debug.apk"
+          AAPT2=$(ls "${ANDROID_HOME}"/build-tools/*/aapt2 | sort -V | tail -n 1)
+          "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" > manifest.txt
+          echo "--- manifest: eklenti kayıtları ve izinler ---"
+          grep -E "org.godotengine.plugin.v2|POST_NOTIFICATIONS|RECEIVE_BOOT|Reminder" manifest.txt || true
+          rm -rf dx && mkdir dx && unzip -q -o "$APK" 'classes*.dex' -d dx
+          echo "--- dex: Java sınıfları ---"
+          for c in LevelPlayAdsPlugin FirebaseBridgePlugin AuthLinkPlugin ReminderPlugin ReminderReceiver ReminderBootReceiver; do
+            if grep -aq "com/sitora/okeyads/$c" dx/*.dex; then echo "OK    dex: $c"; else echo "::error::EKSİK dex: $c"; fi
+          done
+          for m in LevelPlayAds OkeyFirebase OkeyAuthLink OkeyReminders; do
+            if grep -q "org.godotengine.plugin.v2.$m" manifest.txt; then echo "OK    manifest: $m"; else echo "::error::EKSİK manifest kaydı: $m"; fi
+          done
+
+      - name: Export günlüğünü yükle (her zaman)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: export-log-${{ matrix.kind }}
