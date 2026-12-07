@@ -13,7 +13,9 @@ on:
   workflow_dispatch:
 
 env:
-  GODOT_VERSION: '4.3'   # project.godot: config/features = 4.3
+  # Play şu an targetSdk 36 istiyor; Godot 4.3 şablonu bunu karşılamaz. Diğer oyunundaki sürümle aynı.
+  # Sabitlemek/değiştirmek için: GODOT_VERSION: 4.7.2-stable   ("latest" = GitHub'daki son kararlı sürüm)
+  GODOT_VERSION: 4.7.2-stable
 
 jobs:
   build:
@@ -55,29 +57,59 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Android SDK bileşenleri (Godot 4.3 gereksinimleri)
+      - name: Godot sürümünü belirle
         run: |
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_SDK=$SDK" >> "$GITHUB_ENV"
-          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SM" --licenses > /dev/null || true
-          "$SM" "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;23.2.8568313" "cmake;3.10.2.4988404"
+          if [ "$GODOT_VERSION" = "latest" ]; then
+            TAG=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" \
+              https://api.github.com/repos/godotengine/godot/releases/latest | jq -r .tag_name)
+          else
+            TAG="$GODOT_VERSION"
+          fi
+          echo "Godot: $TAG"
+          echo "GODOT_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "GODOT_TPL_DIR=${TAG/-/.}" >> "$GITHUB_ENV"
+          VER="${TAG%%-*}"
+          echo "GODOT_MINOR=$(echo "$VER" | cut -d. -f1,2)" >> "$GITHUB_ENV"
 
-      - name: Godot ve Android export şablonlarını kur
+      - name: Godot + export şablonlarını indir
         run: |
-          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
-          curl -fsSL -o godot.zip "$BASE/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
-          unzip -q godot.zip -d godot_bin
-          sudo mv "godot_bin/Godot_v${GODOT_VERSION}-stable_linux.x86_64" /usr/local/bin/godot
-          sudo chmod +x /usr/local/bin/godot
+          cd "$RUNNER_TEMP"
+          BASE="https://github.com/godotengine/godot/releases/download/$GODOT_TAG"
+          curl -fsSL -o godot.zip "$BASE/Godot_v${GODOT_TAG}_linux.x86_64.zip"
+          unzip -q godot.zip
+          sudo mv "Godot_v${GODOT_TAG}_linux.x86_64" /usr/local/bin/godot
+          curl -fsSL -o tpl.tpz "$BASE/Godot_v${GODOT_TAG}_export_templates.tpz"
+          mkdir -p "$HOME/.local/share/godot/export_templates/$GODOT_TPL_DIR"
+          unzip -q tpl.tpz -d tpl
+          mv tpl/templates/* "$HOME/.local/share/godot/export_templates/$GODOT_TPL_DIR/"
+          rm -rf tpl tpl.tpz godot.zip
           godot --version
 
-          curl -fsSL -o templates.tpz "$BASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
-          TPL="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
-          mkdir -p "$TPL" tpl_tmp
-          unzip -q templates.tpz 'templates/android*' 'templates/version.txt' -d tpl_tmp
-          mv tpl_tmp/templates/* "$TPL"/
-          ls -la "$TPL"
+      - name: Android SDK bileşenleri (sürümler Godot şablonundan okunur)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          # Android build template'i önce aç ki config.gradle'dan gerekli sürümler okunabilsin
+          rm -rf android && mkdir -p android/build
+          unzip -q "$HOME/.local/share/godot/export_templates/$GODOT_TPL_DIR/android_source.zip" -d android/build
+          echo "$GODOT_TPL_DIR" > android/.build_version
+          touch android/build/.gdignore
+
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          CFG=android/build/config.gradle
+          BT=$(grep -oP "buildTools\s*:\s*'\K[^']+" "$CFG" || true)
+          CS=$(grep -oP "compileSdk\s*:\s*\K[0-9]+" "$CFG" || true)
+          NDK=$(grep -oP "ndkVersion\s*:\s*'\K[^']+" "$CFG" || true)
+          echo "buildTools=$BT compileSdk=$CS ndk=$NDK"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          PKGS=("platform-tools" "cmdline-tools;latest" "cmake;3.10.2.4988404")
+          [ -n "$BT" ] && PKGS+=("build-tools;$BT")
+          [ -n "$CS" ] && PKGS+=("platforms;android-$CS")
+          [ -n "$NDK" ] && PKGS+=("ndk;$NDK")
+          "$SDKM" "${PKGS[@]}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK=$ANDROID_HOME" >> "$GITHUB_ENV"
 
       - name: Debug imza anahtarı + Godot editör ayarları
         run: |
@@ -85,7 +117,7 @@ jobs:
             -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
           mkdir -p "$HOME/.config/godot"
-          cat > "$HOME/.config/godot/editor_settings-${GODOT_VERSION}.tres" <<SETTINGS
+          cat > "$HOME/.config/godot/editor_settings-${GODOT_MINOR}.tres" <<SETTINGS
           [gd_resource type="EditorSettings" format=3]
 
           [resource]
@@ -96,8 +128,8 @@ jobs:
           export/android/debug_keystore_pass = "android"
           SETTINGS
           # Heredoc girintisini temizle
-          sed -i 's/^ *//' "$HOME/.config/godot/editor_settings-${GODOT_VERSION}.tres"
-          cp "$HOME/.config/godot/editor_settings-${GODOT_VERSION}.tres" "$HOME/.config/godot/editor_settings-4.tres"
+          sed -i 's/^ *//' "$HOME/.config/godot/editor_settings-${GODOT_MINOR}.tres"
+          cp "$HOME/.config/godot/editor_settings-${GODOT_MINOR}.tres" "$HOME/.config/godot/editor_settings-4.tres"
           {
             echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$HOME/debug.keystore"
             echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey"
@@ -115,15 +147,9 @@ jobs:
             gradle-godot-${{ matrix.kind }}-
             gradle-godot-
 
-      - name: Android build şablonu + export preset hazırla
+      - name: Export preset hazırla
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          # Android build template (Editör'deki "Install Android Build Template" ile aynısı)
-          rm -rf android && mkdir -p android/build
-          unzip -q "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/android_source.zip" -d android/build
-          echo "${GODOT_VERSION}.stable" > android/.build_version
-          touch android/build/.gdignore
-
           cp ci/export_presets.android.cfg export_presets.cfg
           if [ "${{ matrix.kind }}" = "apk" ]; then
             # Debug APK: gradle APK formatı, debug anahtarıyla imzalı (yüklenebilsin)
@@ -132,31 +158,57 @@ jobs:
             # Release AAB: imzasız (imzayı sen atarsın)
             sed -i 's/^gradle_build\/export_format=.*/gradle_build\/export_format=1/; s/^package\/signed=.*/package\/signed=false/' export_presets.cfg
           fi
-          grep -E 'export_format|package/signed|unique_name|min_sdk' export_presets.cfg
+          # Sıkıştırılmış binary-token script modu (2) 4.3'te export'ta çöküyordu: düz metne al (güvenli)
+          sed -i 's/^script_export_mode=.*/script_export_mode=0/' export_presets.cfg
+          grep -E 'export_format|package/signed|unique_name|min_sdk|script_export_mode' export_presets.cfg
 
       - name: Projeyi içe aktar (import)
         working-directory: ${{ env.PROJECT_DIR }}
-        run: godot --headless --path . --import || true
+        run: |
+          # İlk import sınıf önbelleğini (class_name) ve eklentileri kurar; ikinci tur eksikleri tamamlar.
+          godot --headless --path . --import 2>&1 | tail -n 25 || true
+          godot --headless --path . --import 2>&1 | tail -n 25 || true
+          if [ ! -s .godot/global_script_class_cache.cfg ]; then
+            echo "::error::Import başarısız: .godot/global_script_class_cache.cfg oluşmadı"
+            exit 1
+          fi
+          echo "Import tamam. İçe aktarılan dosya sayısı: $(find .godot/imported -type f 2>/dev/null | wc -l)"
 
       - name: Dışa aktar (${{ matrix.kind }})
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/out"
+          LOG="$GITHUB_WORKSPACE/export-${{ matrix.kind }}.log"
           if [ "${{ matrix.kind }}" = "apk" ]; then
             OUT="$GITHUB_WORKSPACE/out/okey101-debug.apk"
-            godot --headless --path . --export-debug "Android" "$OUT"
+            MODE="--export-debug"
           else
             OUT="$GITHUB_WORKSPACE/out/okey101-unsigned.aab"
-            godot --headless --path . --export-release "Android" "$OUT"
+            MODE="--export-release"
           fi
-          if [ ! -s "$OUT" ]; then
-            echo "::error::Çıktı oluşmadı: $OUT (yukarıdaki Godot/Gradle günlüğüne bak)"
+          set +e
+          godot --headless --verbose --path . $MODE "Android" "$OUT" > "$LOG" 2>&1
+          RC=$?
+          set -e
+          echo "Godot çıkış kodu: $RC"
+          if [ $RC -ne 0 ] || [ ! -s "$OUT" ]; then
+            echo "::error::Export başarısız (kod $RC). Son 80 satır:"
+            tail -n 80 "$LOG"
             exit 1
           fi
+          tail -n 15 "$LOG"
           ls -la "$GITHUB_WORKSPACE/out"
+
+      - name: Export günlüğünü yükle (hata olursa)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: export-log-${{ matrix.kind }}
+          path: export-${{ matrix.kind }}.log
 
       - name: Yükle
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.kind == 'apk' && 'okey101-godot-debug-apk' || 'okey101-godot-unsigned-aab' }}
           path: out/*
+          
