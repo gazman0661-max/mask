@@ -1,11 +1,14 @@
 name: Build Godot from ZIP (debug APK + imzasız AAB)
 
-# KULLANIM: Depoya SADECE iki şey koy:
-#   1) oyunun Godot zip'i (depo kökünde, adı ne olursa, örn. okey101_godot_v27_magaza.zip) - AÇMADAN yükle
-#   2) bu dosya: .github/workflows/build.yml
-# Workflow zip'i kendisi açar, project.godot'u kendisi bulur, ci/export_presets.android.cfg'yi kullanıp derler.
-# Depoda birden fazla zip varsa (örn. eski Flutter zip'i) içinde project.godot olan, adı en yüksek sürümde
-# olan (sort -V) zip seçilir.
+# KULLANIM
+#  Depoya koyacakların:
+#   1) Oyunun Godot zip'i (depo kökünde, AÇMADAN), örn. okey101_godot_1_0_0_1.zip
+#   2) Bu dosya: .github/workflows/build.yml
+#  AAB imzasız çıkar; imzayı jarsigner ile sen atarsın.
+#
+#  Zip seçimi: Depoda birden fazla oyun zip'i varsa EN SON COMMIT EDİLEN zip kullanılır
+#  (sürüm adına göre değil; 1_0_0_1 < 1_5_1_58 sorunu olmasın diye). İstersen aşağıdaki
+#  ZIP_NAME'e dosya adını yazarak zip'i elle de seçebilirsin.
 
 on:
   push:
@@ -13,9 +16,8 @@ on:
   workflow_dispatch:
 
 env:
-  # Play şu an targetSdk 36 istiyor; Godot 4.3 şablonu bunu karşılamaz. Diğer oyunundaki sürümle aynı.
-  # Sabitlemek/değiştirmek için: GODOT_VERSION: 4.7.2-stable   ("latest" = GitHub'daki son kararlı sürüm)
   GODOT_VERSION: 4.7.2-stable
+  ZIP_NAME: ""   # boş = en son commit edilen zip; dolu = bu ada sahip zip (örn. okey101_godot_1_0_0_1.zip)
 
 jobs:
   build:
@@ -29,13 +31,25 @@ jobs:
           - kind: aab
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # zip'lerin commit tarihlerini okuyabilmek için
 
       - name: Zip'i aç ve Godot projesini bul
         run: |
           ZIP=""
-          while IFS= read -r z; do
-            if unzip -l "$z" | grep -q 'project\.godot$'; then ZIP="$z"; break; fi
-          done < <(find . -maxdepth 2 -name '*.zip' -not -path './.git/*' | sort -V -r)
+          if [ -n "$ZIP_NAME" ]; then
+            ZIP=$(find . -maxdepth 2 -name "$ZIP_NAME" -not -path './.git/*' | head -n 1)
+            [ -z "$ZIP" ] && { echo "::error::ZIP_NAME=$ZIP_NAME bulunamadı"; exit 1; }
+          else
+            BEST_T=0
+            while IFS= read -r z; do
+              unzip -l "$z" | grep -q 'project\.godot$' || continue
+              T=$(git log -1 --format=%ct -- "$z" 2>/dev/null || echo 0)
+              [ -z "$T" ] && T=0
+              echo "Aday: $z (commit zamanı $T)"
+              if [ "$T" -ge "$BEST_T" ]; then BEST_T=$T; ZIP="$z"; fi
+            done < <(find . -maxdepth 2 -name '*.zip' -not -path './.git/*' | sort)
+          fi
           if [ -z "$ZIP" ]; then
             echo "::error::Depoda içinde project.godot olan .zip yok. Godot oyununun zip'ini depo köküne yükle."
             exit 1
@@ -43,7 +57,7 @@ jobs:
           echo "Kullanılan zip: $ZIP"
           rm -rf _proje && mkdir _proje
           unzip -q "$ZIP" -d _proje
-          PRJ=$(find _proje -maxdepth 3 -name project.godot -not -path '*/.*' | awk '{print length, $0}' | sort -n | head -n 1 | cut -d' ' -f2-)
+          PRJ=$(find _proje -maxdepth 4 -name project.godot -not -path '*/.*' | awk '{print length, $0}' | sort -n | head -n 1 | cut -d' ' -f2-)
           DIR=$(realpath "$(dirname "$PRJ")")
           echo "Proje klasörü: $DIR"
           echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
@@ -51,6 +65,8 @@ jobs:
             echo "::error::Zip içinde ci/export_presets.android.cfg yok."
             exit 1
           fi
+          echo "--- Sürüm / paket ---"
+          grep -E '^(version/code|version/name|package/unique_name|package/name)=' "$DIR/ci/export_presets.android.cfg"
 
       - uses: actions/setup-java@v4
         with:
@@ -88,7 +104,6 @@ jobs:
       - name: Android SDK bileşenleri (sürümler Godot şablonundan okunur)
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          # Android build template'i önce aç ki config.gradle'dan gerekli sürümler okunabilsin
           rm -rf android && mkdir -p android/build
           unzip -q "$HOME/.local/share/godot/export_templates/$GODOT_TPL_DIR/android_source.zip" -d android/build
           echo "$GODOT_TPL_DIR" > android/.build_version
@@ -98,8 +113,9 @@ jobs:
           CFG=android/build/config.gradle
           BT=$(grep -oP "buildTools\s*:\s*'\K[^']+" "$CFG" || true)
           CS=$(grep -oP "compileSdk\s*:\s*\K[0-9]+" "$CFG" || true)
+          TS=$(grep -oP "targetSdk\s*:\s*\K[0-9]+" "$CFG" || true)
           NDK=$(grep -oP "ndkVersion\s*:\s*'\K[^']+" "$CFG" || true)
-          echo "buildTools=$BT compileSdk=$CS ndk=$NDK"
+          echo "buildTools=$BT compileSdk=$CS targetSdk=$TS ndk=$NDK"
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses > /dev/null || true
           PKGS=("platform-tools" "cmdline-tools;latest" "cmake;3.10.2.4988404")
@@ -127,7 +143,6 @@ jobs:
           export/android/debug_keystore_user = "androiddebugkey"
           export/android/debug_keystore_pass = "android"
           SETTINGS
-          # Heredoc girintisini temizle
           sed -i 's/^ *//' "$HOME/.config/godot/editor_settings-${GODOT_MINOR}.tres"
           cp "$HOME/.config/godot/editor_settings-${GODOT_MINOR}.tres" "$HOME/.config/godot/editor_settings-4.tres"
           {
@@ -152,20 +167,18 @@ jobs:
         run: |
           cp ci/export_presets.android.cfg export_presets.cfg
           if [ "${{ matrix.kind }}" = "apk" ]; then
-            # Debug APK: gradle APK formatı, debug anahtarıyla imzalı (yüklenebilsin)
+            # Test APK: debug anahtarıyla imzalı (telefona kurulabilsin)
             sed -i 's/^gradle_build\/export_format=.*/gradle_build\/export_format=0/; s/^package\/signed=.*/package\/signed=true/' export_presets.cfg
           else
             # Release AAB: imzasız (imzayı sen atarsın)
             sed -i 's/^gradle_build\/export_format=.*/gradle_build\/export_format=1/; s/^package\/signed=.*/package\/signed=false/' export_presets.cfg
           fi
-          # Sıkıştırılmış binary-token script modu (2) 4.3'te export'ta çöküyordu: düz metne al (güvenli)
           sed -i 's/^script_export_mode=.*/script_export_mode=0/' export_presets.cfg
-          grep -E 'export_format|package/signed|unique_name|min_sdk|script_export_mode' export_presets.cfg
+          grep -E 'export_format|package/signed|unique_name|version/|min_sdk|script_export_mode' export_presets.cfg
 
       - name: Projeyi içe aktar (import)
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          # İlk import sınıf önbelleğini (class_name) ve eklentileri kurar; ikinci tur eksikleri tamamlar.
           godot --headless --path . --import 2>&1 | tail -n 25 || true
           godot --headless --path . --import 2>&1 | tail -n 25 || true
           if [ ! -s .godot/global_script_class_cache.cfg ]; then
@@ -179,13 +192,16 @@ jobs:
         run: |
           mkdir -p "$GITHUB_WORKSPACE/out"
           LOG="$GITHUB_WORKSPACE/export-${{ matrix.kind }}.log"
+          VNAME=$(grep -oP '^version/name="\K[^"]+' export_presets.cfg)
+          VCODE=$(grep -oP '^version/code=\K[0-9]+' export_presets.cfg)
           if [ "${{ matrix.kind }}" = "apk" ]; then
-            OUT="$GITHUB_WORKSPACE/out/okey101-debug.apk"
+            OUT="$GITHUB_WORKSPACE/out/yuzbir-arena-${VNAME}-${VCODE}-debug.apk"
             MODE="--export-debug"
           else
-            OUT="$GITHUB_WORKSPACE/out/okey101-unsigned.aab"
+            OUT="$GITHUB_WORKSPACE/out/yuzbir-arena-${VNAME}-${VCODE}-unsigned.aab"
             MODE="--export-release"
           fi
+          echo "OUT_FILE=$OUT" >> "$GITHUB_ENV"
           set +e
           godot --headless --verbose --path . $MODE "Android" "$OUT" > "$LOG" 2>&1
           RC=$?
@@ -199,25 +215,26 @@ jobs:
           tail -n 15 "$LOG"
           ls -la "$GITHUB_WORKSPACE/out"
 
-      - name: Eklentiler APK'ya girdi mi? (doğrulama, APK'yı bozmaz)
+      - name: Eklentiler APK'ya girdi mi? (doğrulama)
         if: matrix.kind == 'apk'
         run: |
           LOG="$GITHUB_WORKSPACE/export-apk.log"
           echo "--- export günlüğündeki eklenti satırları ---"
           grep -nE "LevelPlayAds|Firebase:|kopyalanamadı|build template yok|SCRIPT ERROR|Parse Error" "$LOG" | head -30 || true
-          APK="$GITHUB_WORKSPACE/out/okey101-debug.apk"
           AAPT2=$(ls "${ANDROID_HOME}"/build-tools/*/aapt2 | sort -V | tail -n 1)
-          "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" > manifest.txt
+          "$AAPT2" dump xmltree --file AndroidManifest.xml "$OUT_FILE" > manifest.txt
+          "$AAPT2" dump badging "$OUT_FILE" | grep -E "^package:|targetSdkVersion|application-label:" || true
           echo "--- manifest: eklenti kayıtları ve izinler ---"
-          grep -E "org.godotengine.plugin.v2|POST_NOTIFICATIONS|RECEIVE_BOOT|Reminder" manifest.txt || true
-          rm -rf dx && mkdir dx && unzip -q -o "$APK" 'classes*.dex' -d dx
+          grep -E "org.godotengine.plugin.v2|AD_ID|POST_NOTIFICATIONS|RECEIVE_BOOT|Reminder" manifest.txt || true
+          rm -rf dx && mkdir dx && unzip -q -o "$OUT_FILE" 'classes*.dex' -d dx
           echo "--- dex: Java sınıfları ---"
           for c in LevelPlayAdsPlugin FirebaseBridgePlugin AuthLinkPlugin ReminderPlugin ReminderReceiver ReminderBootReceiver; do
-            if grep -aq "com/sitora/okeyads/$c" dx/*.dex; then echo "OK    dex: $c"; else echo "::error::EKSİK dex: $c"; fi
+            if grep -aq "com/firtinagame/yuzbir/arena/plugins/$c" dx/*.dex; then echo "OK    dex: $c"; else echo "::error::EKSİK dex: $c"; fi
           done
           for m in LevelPlayAds OkeyFirebase OkeyAuthLink OkeyReminders; do
             if grep -q "org.godotengine.plugin.v2.$m" manifest.txt; then echo "OK    manifest: $m"; else echo "::error::EKSİK manifest kaydı: $m"; fi
           done
+          grep -q "com.google.android.gms.permission.AD_ID" manifest.txt && echo "OK    izin: AD_ID" || echo "::error::AD_ID izni yok (Play'deki reklam kimliği beyanıyla çelişir)"
 
       - name: Export günlüğünü yükle (her zaman)
         if: always()
@@ -229,6 +246,5 @@ jobs:
       - name: Yükle
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.kind == 'apk' && 'okey101-godot-debug-apk' || 'okey101-godot-unsigned-aab' }}
+          name: ${{ matrix.kind == 'apk' && 'yuzbir-arena-debug-apk' || 'yuzbir-arena-unsigned-aab' }}
           path: out/*
-          
