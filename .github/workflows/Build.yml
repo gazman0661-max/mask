@@ -18,6 +18,7 @@ on:
 env:
   GODOT_VERSION: 4.7.2-stable
   ZIP_NAME: ""   # boş = en son commit edilen zip; dolu = bu ada sahip zip (örn. okey101_godot_1_0_0_1.zip)
+  IAPP_URL: ""   # Billing eklentisi zip linki; boşsa en son sürüm GitHub'dan çekilir
 
 jobs:
   build:
@@ -176,6 +177,14 @@ jobs:
           sed -i 's/^script_export_mode=.*/script_export_mode=0/' export_presets.cfg
           grep -E 'export_format|package/signed|unique_name|version/|min_sdk|script_export_mode' export_presets.cfg
 
+      - name: Play Billing eklentisini hazırla
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          [ -f ci/prepare_iap.py ] || { echo "::error::Zip içinde ci/prepare_iap.py yok (v38 veya sonrasını yükle)"; exit 1; }
+          python3 ci/prepare_iap.py
+
       - name: Projeyi içe aktar (import)
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
@@ -234,6 +243,7 @@ jobs:
           for m in LevelPlayAds OkeyFirebase OkeyAuthLink OkeyReminders; do
             if grep -q "org.godotengine.plugin.v2.$m" manifest.txt; then echo "OK    manifest: $m"; else echo "::error::EKSİK manifest kaydı: $m"; fi
           done
+          grep -q "com.android.vending.BILLING" manifest.txt && echo "OK    izin: BILLING" || echo "::error::BILLING izni yok (Play Billing eklentisi APK'ya girmemiş)"
           grep -q "com.google.android.gms.permission.AD_ID" manifest.txt && echo "OK    izin: AD_ID" || echo "::error::AD_ID izni yok (Play'deki reklam kimliği beyanıyla çelişir)"
 
       - name: Export günlüğünü yükle (her zaman)
